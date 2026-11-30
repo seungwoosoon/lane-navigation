@@ -12,6 +12,9 @@
     <color name="navi_danger">#F04452</color>
     <color name="navi_danger_soft">#FFEDEE</color>
 
+    <!-- 지도 경로선: 유턴 뒤 구간 (유턴 전은 navi_primary) -->
+    <color name="route_after_uturn">#12B886</color>
+
     <!-- 글자 -->
     <color name="navi_text">#191F28</color>
     <color name="navi_text_sub">#6B7684</color>
