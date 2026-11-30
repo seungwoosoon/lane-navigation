@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.location.Location
 import android.os.Bundle
 import android.os.Handler
@@ -33,6 +34,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
 import com.example.mynavi.ui.LaneGuideView
+import com.example.mynavi.ui.RouteShape
 import com.example.mynavi.ui.TurnIconView
 import com.example.mynavi.network.ApiClient
 import com.example.mynavi.network.LocationUpdate
@@ -62,6 +64,7 @@ import com.kakao.vectormap.label.LabelOptions
 import com.kakao.vectormap.label.LabelStyle
 import com.kakao.vectormap.label.LabelStyles
 import com.kakao.vectormap.route.RouteLineOptions
+import com.kakao.vectormap.route.RouteLinePattern
 import com.kakao.vectormap.route.RouteLineSegment
 import com.kakao.vectormap.route.RouteLineStyle
 import com.kakao.vectormap.route.RouteLineStyles
@@ -101,6 +104,12 @@ class MainActivity : AppCompatActivity() {
     private var currentRouteId = 0
     private var lastUserInteractionTime = 0L
     private val AUTO_CENTER_DELAY_MS = 5000L
+
+    // 유턴 경로에서 갈 때/올 때 선을 진행 방향 오른쪽으로 띄우는 거리(m). 유턴하는 넓은 도로에서 실제 달리는 쪽에 가깝다
+    private val UTURN_LINE_OFFSET_M = 12.0
+
+    // 경로선 화살표 사이 간격 (카카오 RouteLinePattern, px)
+    private val ROUTE_ARROW_GAP_PX = 40f
     private val hideArrivalPanel = Runnable { lanePanel.visibility = View.GONE }
 
     // 주행 기록 재생 모드 (local.properties 의 REPLAY_MODE=true): 폰 GPS 대신 서버의 주행 기록으로 달린다
@@ -159,8 +168,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (myLabel == null) {
+            // 점의 가운데가 실제 위치에 오게 한다 (기본값은 아래쪽 가운데라 점이 위치보다 위에 그려진다)
             val styles = kakaoMap.labelManager!!
-                .addLabelStyles(LabelStyles.from(LabelStyle.from(makeDot())))
+                .addLabelStyles(LabelStyles.from(LabelStyle.from(makeDot()).setAnchorPoint(0.5f, 0.5f)))
             myLabel = kakaoMap.labelManager!!.layer!!
                 .addLabel(LabelOptions.from(latLng).setStyles(styles))
         } else {
@@ -546,12 +556,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun drawRoute(path: List<Point>) {
-        val latLngs = path.map { LatLng.from(it.lat, it.lng) }
-        val stylesSet = RouteLineStylesSet.from(
-            RouteLineStyles.from(RouteLineStyle.from(16f, getColor(R.color.navi_primary)))
-        )
-        val segment = RouteLineSegment.from(latLngs, stylesSet.getStyles(0))
-        val options = RouteLineOptions.from(segment).setStylesSet(stylesSet)
+        // 유턴이 있으면 유턴 전/후를 나눠 진행 방향 오른쪽으로 띄우고 반원으로 잇는다 (겹쳐서 직진처럼 보이지 않게)
+        val pieces = RouteShape.pieces(path.map { RouteShape.Pos(it.lat, it.lng) }, UTURN_LINE_OFFSET_M)
+        // 선 위에 진행 방향 화살표를 일정 간격으로 반복해서 그린다
+        val arrows = RouteLinePattern.from(makeRouteArrow(), ROUTE_ARROW_GAP_PX)
+        val stylesSet = if (pieces.size == 1) {
+            RouteLineStylesSet.from(
+                RouteLineStyles.from(RouteLineStyle.from(16f, getColor(R.color.navi_primary)).setPattern(arrows))
+            )
+        } else {
+            // 유턴 전: 파랑, 유턴 후: 초록 (유턴이 여러 번이면 번갈아). 흰 테두리로 나란한 두 선을 구분한다
+            RouteLineStylesSet.from(
+                RouteLineStyles.from(
+                    RouteLineStyle.from(14f, getColor(R.color.navi_primary), 2f, Color.WHITE).setPattern(arrows)
+                ),
+                RouteLineStyles.from(
+                    RouteLineStyle.from(14f, getColor(R.color.route_after_uturn), 2f, Color.WHITE).setPattern(arrows)
+                )
+            )
+        }
+        val segments = pieces.mapIndexed { k, piece ->
+            RouteLineSegment.from(piece.map { LatLng.from(it.lat, it.lng) }, stylesSet.getStyles(k % 2))
+        }
+        val options = RouteLineOptions.from(segments).setStylesSet(stylesSet)
         kakaoMap.routeLineManager!!.layer.addRouteLine(options)
     }
 
@@ -561,6 +588,26 @@ class MainActivity : AppCompatActivity() {
         val md = MessageDigest.getInstance("SHA")
         md.update(sig)
         return Base64.encodeToString(md.digest(), Base64.NO_WRAP)
+    }
+
+    /** 경로선 위 진행 방향 화살표 (흰색 꺾쇠). */
+    private fun makeRouteArrow(): Bitmap {
+        val s = 32f
+        val bmp = Bitmap.createBitmap(s.toInt(), s.toInt(), Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = s * 0.16f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val chevron = Path().apply {
+            moveTo(s * 0.25f, s * 0.68f)
+            lineTo(s * 0.5f, s * 0.36f)
+            lineTo(s * 0.75f, s * 0.68f)
+        }
+        Canvas(bmp).drawPath(chevron, paint)
+        return bmp
     }
 
     private fun makeDot(): Bitmap {
