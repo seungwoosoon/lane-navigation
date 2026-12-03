@@ -20,7 +20,9 @@ from src.approach_vision import ApproachVision
 from src.bev import GroundProjection
 from src.detection import UfldDetector
 from src.lane_guidance import guidance_from_lane
-from src.lane_count import SideLine, count_lane
+from statistics import median
+
+from src.lane_count import SideLine, count_lane, own_lane_scale, scale_lines
 from src.lane_tracking import LaneSnapshot, replay_count_tracking, replay_lane_tracking
 from src.video_reader import read_frame_times
 
@@ -130,6 +132,7 @@ def replay_count(frames, gps, hdmap, targets):
     """Count lines to the yellow centre line (left) and road edge (right) to confirm the lane."""
     stamps = sorted(gps)
     snapshots, counts = [], {}
+    recent_scales = []  # distance corrections from the last frames that saw both nearest lines
     for grid, ready, metrics, crossing, _ in frames:
         index = bisect_right(stamps, ready) - 1
         fix = gps[stamps[index]] if index >= 0 and ready - stamps[index] <= 2000 else None
@@ -138,8 +141,13 @@ def replay_count(frames, gps, hdmap, targets):
         if order:
             left = [SideLine(x, anchor) for x, anchor in metrics.get("left", {}).get("side_lines", ())]
             right = [SideLine(x, anchor) for x, anchor in metrics.get("right", {}).get("side_lines", ())]
-            count = count_lane(left, right, len(order), hdmap.lane_width(order, point))
-        counts[ready] = count
+            width = hdmap.lane_width(order, point)
+            measured = own_lane_scale(left, right, width)
+            if measured:
+                recent_scales = (recent_scales + [measured])[-15:]
+            scale = median(recent_scales) if recent_scales else 1.0
+            count = count_lane(scale_lines(left, scale), scale_lines(right, scale), len(order), width)
+            counts[ready] = (count, round(scale, 3))
         counted = order[count.lane - 1] if count and count.lane else None
         snapshots.append(LaneSnapshot(grid / 1000, order, counted, targets.intersection(order), crossing, count is not None))
     tracked = replay_count_tracking(snapshots, hdmap.successors, hdmap.numbers)
@@ -204,11 +212,13 @@ def analyze(args):
             GroundProjection(**config["common"], **config["cameras"]["right"]),
             config["camera_ground_offsets_m"]["right"][0],
         )
+        vision.count_range_m = args.count_range_m
         left_vision = None
         if args.anchor == "lane-count":
             left_vision = ApproachVision(
                 GroundProjection(**config["common"], **config["cameras"]["left"]),
                 config["camera_ground_offsets_m"]["left"][0],
+                args.count_range_m,
             )
         frames = observations(args, cameras, grids, vision, left_vision)
     finally:
@@ -247,9 +257,9 @@ def analyze(args):
             "right_edge_confirmed": edge, "camera": metrics,
         })
         if counts is not None:
-            count = counts.get(ready)
+            count, scale = counts.get(ready) or (None, None)
             samples[-1]["lane_count"] = None if count is None else {
-                "lane": count.lane, "from_centre_line": count.left_lane, "from_road_edge": count.right_lane,
+                "distance_scale": scale, "lane": count.lane, "from_centre_line": count.left_lane, "from_road_edge": count.right_lane,
                 "left_lines": count.left_lines, "right_lines": count.right_lines, "result": count.evidence,
             }
     return {
@@ -275,6 +285,8 @@ def main():
     parser.add_argument("--camera-from", type=float, help="Optional camera warmup before the output range")
     parser.add_argument("--anchor", choices=("gps", "road-edge", "lane-count"), default="gps",
                         help="lane-count: count lines to the yellow centre line / road edge and compare with the map")
+    parser.add_argument("--count-range-m", type=float, default=11.0,
+                        help="lane-count only: how far sideways (m) lines are counted; crossing detection keeps 11 m")
     parser.add_argument("--numbering", choices=("physical", "map"), default="physical")
     route = parser.add_mutually_exclusive_group()
     route.add_argument("--route-link", help="Optional A2 maneuver link supplied by the planned route")

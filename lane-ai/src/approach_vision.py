@@ -38,9 +38,10 @@ def _translation(before: list[float], after: list[float]):
 
 
 class ApproachVision:
-    def __init__(self, projection: GroundProjection, lateral_offset_m: float):
+    def __init__(self, projection: GroundProjection, lateral_offset_m: float, count_range_m: float = 11.0):
         self.projection = projection
         self.lateral_offset_m = lateral_offset_m
+        self.count_range_m = count_range_m  # lateral reach for counting lines (crossing keeps 11 m)
         self._history: dict[int, list[float]] = {}
         self._last_crossing_ms = float("-inf")
         self._road_edge_votes = deque(maxlen=5)
@@ -51,11 +52,11 @@ class ApproachVision:
         points = (self.projection.project(u, v) for u, v in boundary.points_xy)
         return [(p[0] + self.lateral_offset_m, p[1]) for p in points if p is not None]
 
-    def _fits(self, observation: CameraObservation) -> list[tuple[float, PixelBoundary]]:
+    def _fits(self, observation: CameraObservation, max_lateral_m: float = 11) -> list[tuple[float, PixelBoundary]]:
         """Each usable boundary with its lateral offset 6 m ahead of the camera row."""
         fits = []
         for boundary in observation.boundaries:
-            xy = [(x, y) for x, y in self._ground(boundary) if 3 <= y <= 14 and abs(x) < 11]
+            xy = [(x, y) for x, y in self._ground(boundary) if 3 <= y <= 14 and abs(x) < max_lateral_m]
             if len(xy) < 4:
                 continue
             x, y = np.array(xy).T
@@ -73,7 +74,7 @@ class ApproachVision:
             raise ValueError("side must be left or right")
         hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV) if side == "left" else None
         lines = []
-        for offset, boundary in self._fits(observation):
+        for offset, boundary in self._fits(observation, self.count_range_m):
             if side == "left" and offset < 0:
                 lines.append(SideLine(offset, bool(self._is_yellow(hsv, boundary))))
             elif side == "right" and offset > 0:
@@ -135,7 +136,7 @@ class ApproachVision:
 
     def _curb_outside(self, image: np.ndarray, boundary: PixelBoundary) -> bool:
         """Like _curb_beside, but for a right-side line at any lateral distance in range."""
-        xy = [(x, y) for x, y in self._ground(boundary) if 3.5 <= y <= 13 and .7 <= x <= 11]
+        xy = [(x, y) for x, y in self._ground(boundary) if 3.5 <= y <= 13 and .7 <= x <= self.count_range_m]
         if len(xy) < 7:
             return False
         x, y = np.array(xy).T

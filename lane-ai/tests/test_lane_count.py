@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from src.lane_count import SideLine, count_lane, merge_lines
+from src.lane_count import SideLine, count_lane, merge_lines, own_lane_scale, scale_lines
 from src.lane_tracking import LaneSnapshot, replay_count_tracking
 
 W = 3.2  # lane width used in these synthetic roads
@@ -135,6 +135,48 @@ class CentreLineColourTests(unittest.TestCase):
     def test_white_line_is_not(self):
         lines = self.vision.side_lines(self.painted((235, 235, 235)), self.observation(), "left")
         self.assertFalse(lines[0].anchor)
+
+
+
+class DistanceScaleTests(unittest.TestCase):
+    def test_nearest_lines_rescale_a_stretched_camera(self):
+        # Real run: nearest lines at -2.2 / +2.25 m (4.45 m apart) on 3.4 m map lanes.
+        left, right = [SideLine(-2.2), SideLine(-6.6, anchor=True)], [SideLine(2.25)]
+        scale = own_lane_scale(left, right, 3.4)
+        self.assertAlmostEqual(3.4 / 4.45, scale, places=3)
+        # Unscaled, the centre line at -6.6 m reads as lane 2 of 3.4 m lanes -> floor(6.6/3.4)+1 = 2 ok,
+        # but the count check must use the corrected distance (-5.04 m) to stay consistent.
+        self.assertEqual(2, count_lane(scale_lines(left, scale), [], 4, 3.4).lane)
+
+    def test_implausible_gap_gives_no_scale(self):
+        self.assertIsNone(own_lane_scale([SideLine(-2.2)], [SideLine(0.1)], 3.4))   # 2.3 m: too narrow
+        self.assertIsNone(own_lane_scale([SideLine(-2.2)], [], 3.4))
+
+
+@unittest.skipIf(cv2 is None, "OpenCV is not installed")
+class CountRangeTests(unittest.TestCase):
+    def test_range_option_reaches_far_lines_without_changing_crossing_offsets(self):
+        from src.approach_vision import ApproachVision
+        from src.bev import GroundProjection
+        from src.contracts import CameraObservation, PixelBoundary
+        projection = GroundProjection(1280, 720, 1.59, 112, -36, 4.6, 25)
+        points = []
+        for v in range(300, 720, 4):
+            best = None
+            for u in range(1280):
+                ground = projection.project(u, v)
+                if ground and 3 <= ground[1] <= 14 and (best is None or abs(ground[0] + 12.5) < abs(best[1][0] + 12.5)):
+                    best = (u, ground)
+            if best and abs(best[1][0] + 12.5) < .15:
+                points.append((float(best[0]), float(v)))
+        observation = CameraObservation("left", 1, 0, 1280, 720, (PixelBoundary("0", tuple(points), True),))
+        image = np.full((720, 1280, 3), 90, np.uint8)
+        near = ApproachVision(projection, -0.4375)
+        far = ApproachVision(projection, -0.4375, count_range_m=16)
+        self.assertEqual([], near.side_lines(image, observation, "left"))
+        self.assertEqual(1, len(far.side_lines(image, observation, "left")))
+        self.assertEqual(near._offsets(observation), far._offsets(observation))  # crossing input unchanged
+
 
 
 if __name__ == "__main__":

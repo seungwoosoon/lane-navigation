@@ -37,6 +37,24 @@ class LaneCount:
     evidence: str
 
 
+def own_lane_scale(left: list[SideLine], right: list[SideLine], lane_width_m: float) -> float | None:
+    """Map lane width divided by the measured gap between the nearest left and right lines.
+
+    The two nearest lines bound the vehicle's own lane, so their gap should equal the map lane
+    width. Multiplying offsets by this corrects a camera calibration that stretches distances.
+    """
+    lefts = [line.offset_m for line in left if line.offset_m < 0]
+    rights = [line.offset_m for line in right if line.offset_m > 0]
+    if not lefts or not rights or lane_width_m <= 0:
+        return None
+    gap = min(rights) - max(lefts)
+    return lane_width_m / gap if 0.7 * lane_width_m <= gap <= 1.7 * lane_width_m else None
+
+
+def scale_lines(lines: list[SideLine], scale: float) -> list[SideLine]:
+    return [SideLine(line.offset_m * scale, line.anchor) for line in lines]
+
+
 def merge_lines(lines: list[SideLine], min_gap_m: float = 0.9) -> list[SideLine]:
     """Join detections closer than a lane line pair (double centre line, duplicate outputs)."""
     merged: list[SideLine] = []
