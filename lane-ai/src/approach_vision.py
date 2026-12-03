@@ -75,9 +75,9 @@ class ApproachVision:
         lines = []
         for offset, boundary in self._fits(observation):
             if side == "left" and offset < 0:
-                lines.append(SideLine(offset, self._is_yellow(hsv, boundary)))
+                lines.append(SideLine(offset, bool(self._is_yellow(hsv, boundary))))
             elif side == "right" and offset > 0:
-                lines.append(SideLine(offset, self._curb_outside(image, boundary)))
+                lines.append(SideLine(offset, bool(self._curb_outside(image, boundary))))
         return lines
 
     def _is_yellow(self, hsv: np.ndarray, boundary: PixelBoundary) -> bool:
@@ -96,7 +96,7 @@ class ApproachVision:
             total += 1
             yellow += (YELLOW_HUE[0] <= hue <= YELLOW_HUE[1]
                        and saturation >= YELLOW_MIN_SATURATION and value >= YELLOW_MIN_VALUE)
-        return total >= 4 and yellow >= total / 2
+        return bool(total >= 4 and yellow >= total / 2)
 
     def crossing(self, grid_ms: int, observation: CameraObservation) -> Crossing | None:
         """Confirm at the third observation, after two matching one-second shifts."""

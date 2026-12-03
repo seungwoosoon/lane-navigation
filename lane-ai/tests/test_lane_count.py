@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from src.lane_count import SideLine, count_lane, merge_lines
@@ -127,6 +128,9 @@ class CentreLineColourTests(unittest.TestCase):
         self.assertEqual(1, len(lines))
         self.assertTrue(lines[0].anchor)
         self.assertAlmostEqual(-2.44, lines[0].offset_m, delta=.15)
+        # Results go straight into the output JSON: plain Python types only (not numpy.bool_).
+        self.assertIs(type(lines[0].anchor), bool)
+        json.dumps([[lines[0].offset_m, lines[0].anchor]])
 
     def test_white_line_is_not(self):
         lines = self.vision.side_lines(self.painted((235, 235, 235)), self.observation(), "left")

@@ -103,7 +103,7 @@ def observations(args, cameras, grids, vision, left_vision=None):
                 edge = vision.road_edge(image, obs)
             if left_vision:
                 side = (left_vision if name == "left" else vision).side_lines(image, obs, name)
-                metrics[name]["side_lines"] = [[round(line.offset_m, 2), line.anchor] for line in side]
+                metrics[name]["side_lines"] = [[round(float(line.offset_m), 2), bool(line.anchor)] for line in side]
         results.append((grid, ready, metrics, crossing, edge))
         if index % 25 == 0:
             print(f"Processed {index}/{len(grids)} synchronized samples", flush=True)
