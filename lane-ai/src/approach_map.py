@@ -135,6 +135,30 @@ class ApproachMap:
         nearest = int(np.argmin(distances))
         return self._segment_ids[nearest] if distances[nearest] <= radius_m**2 else None
 
+    def lane_width(self, order: tuple[str, ...], xy, default: float = 3.2) -> float:
+        """Median spacing of neighbouring lane centrelines near a point; default if not measurable."""
+        if xy is None or len(order) < 2:
+            return default
+        closest = [self._closest(lane, np.array(xy)) for lane in order]
+        gaps = [float(np.linalg.norm(a - b)) for a, b in zip(closest, closest[1:]) if a is not None and b is not None]
+        gaps = [gap for gap in gaps if 2.0 <= gap <= 4.5]
+        return float(np.median(gaps)) if gaps else default
+
+    def _closest(self, lane: str, point: np.ndarray) -> np.ndarray | None:
+        best, best_distance = None, float("inf")
+        for part in self.links[lane].parts:
+            if len(part) < 2:
+                continue
+            starts, vectors = part[:-1], part[1:] - part[:-1]
+            lengths = np.sum(vectors ** 2, axis=1)
+            positions = np.clip(np.sum((point - starts) * vectors, axis=1) / np.where(lengths > 0, lengths, 1.0), 0, 1)
+            candidates = starts + vectors * positions[:, None]
+            distances = np.sum((candidates - point) ** 2, axis=1)
+            index = int(np.argmin(distances))
+            if distances[index] < best_distance:
+                best, best_distance = candidates[index], float(distances[index])
+        return best
+
     def lane_order(self, seed: str) -> tuple[str, ...]:
         visited = {seed}
         while self.links[seed].left in self.links:

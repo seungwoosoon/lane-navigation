@@ -125,6 +125,26 @@ $inputs = @(
 .\.venv\Scripts\python.exe scripts/analyze_approach.py @inputs --camera-from 414 --start 415.8 --end 426.2 --anchor road-edge --numbering map --target-link A223AA160920 --output outputs/junction_approach.json
 ```
 
+### 차선 세기로 현재 차로 확정 (`--anchor lane-count`)
+
+차 옆의 차선을 바깥쪽으로 세서 현재 차로를 정하고, 지도 차로 수와 비교해 확정합니다.
+
+- 왼쪽 카메라: 노란 **중앙선**이 나올 때까지 셉니다. 흰 선 k-1개 다음 중앙선이면 k차로입니다.
+  중앙선 너머(반대 방향) 선은 세지 않습니다.
+- 오른쪽 카메라: **연석** 옆 선(도로 끝)까지 셉니다. m개면 `지도 차로 수 - m + 1`차로입니다.
+- 양쪽 다 셌으면 두 결과가 같아야(`k + m - 1 = 지도 차로 수`) 확정하고, 다르면 버립니다.
+- 센 개수는 중앙선·도로 끝까지의 거리(지도 차로 폭)와도 맞아야 합니다. 차에 가려 선이 빠지면 버립니다.
+- 같은 결과가 3번 연속(0.6초) 나오면 그 차로로 정하거나 고칩니다. 그사이에는 지도 링크 연결과
+  카메라 차선 넘음으로 이어 갑니다. GPS는 그 지점의 지도 차로 목록을 고르는 데만 씁니다.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/analyze_approach.py @inputs --camera-from 286 --start 288 --end 308 --anchor lane-count --route-link A223AA160179 --output outputs/uturn_lane_count.json
+```
+
+결과의 각 줄에 `lane_count`(센 선 수, 중앙선·도로 끝 기준 차로, 판정)가 들어가고, 카메라별 `side_lines`에
+`[차 중심에서 옆으로 m, 중앙선/도로 끝 여부]`가 남습니다. 노란색 판정값(HSV)과 옆 11m 범위는 실측 전 임시값입니다.
+한 화면에 차선 4개까지만 찾는 모델이라 넓은 도로에서는 먼 쪽 끝이 안 보일 수 있고, 이때는 가까운 쪽 끝으로만 셉니다.
+
 `--start`와 `--end`는 녹화 시작 기준 초입니다. `--end` 시각은 범위에서 제외합니다.
 지도 폴더에는 EPSG:5179인 `a2_link`와 `b2_surfacelinemark` 파일 묶음이 있어야 합니다.
 같은 출력 파일에 다시 실행할 때는 새 파일명을 사용합니다.

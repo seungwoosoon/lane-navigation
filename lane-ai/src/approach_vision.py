@@ -10,7 +10,13 @@ import numpy as np
 
 from .bev import GroundProjection
 from .contracts import CameraObservation, PixelBoundary
+from .lane_count import SideLine
 from .lane_tracking import Crossing
+
+# Yellow paint in OpenCV HSV (hue 0-179). Provisional thresholds, not measured on the team's cameras.
+YELLOW_HUE = (12, 38)
+YELLOW_MIN_SATURATION = 80
+YELLOW_MIN_VALUE = 80
 
 
 def _translation(before: list[float], after: list[float]):
@@ -45,8 +51,9 @@ class ApproachVision:
         points = (self.projection.project(u, v) for u, v in boundary.points_xy)
         return [(p[0] + self.lateral_offset_m, p[1]) for p in points if p is not None]
 
-    def _offsets(self, observation: CameraObservation) -> list[float]:
-        offsets = []
+    def _fits(self, observation: CameraObservation) -> list[tuple[float, PixelBoundary]]:
+        """Each usable boundary with its lateral offset 6 m ahead of the camera row."""
+        fits = []
         for boundary in observation.boundaries:
             xy = [(x, y) for x, y in self._ground(boundary) if 3 <= y <= 14 and abs(x) < 11]
             if len(xy) < 4:
@@ -54,8 +61,42 @@ class ApproachVision:
             x, y = np.array(xy).T
             if np.ptp(y) >= 4 and min(y) <= 6 <= max(y):
                 slope, intercept = np.polyfit(y, x, 1)
-                offsets.append(float(slope * 6 + intercept))
-        return sorted(offsets)
+                fits.append((float(slope * 6 + intercept), boundary))
+        return fits
+
+    def _offsets(self, observation: CameraObservation) -> list[float]:
+        return sorted(offset for offset, _ in self._fits(observation))
+
+    def side_lines(self, image: np.ndarray, observation: CameraObservation, side: str) -> list[SideLine]:
+        """Lines on one side of the vehicle. Left lines mark the yellow centre line, right lines the road edge."""
+        if side not in ("left", "right"):
+            raise ValueError("side must be left or right")
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV) if side == "left" else None
+        lines = []
+        for offset, boundary in self._fits(observation):
+            if side == "left" and offset < 0:
+                lines.append(SideLine(offset, self._is_yellow(hsv, boundary)))
+            elif side == "right" and offset > 0:
+                lines.append(SideLine(offset, self._curb_outside(image, boundary)))
+        return lines
+
+    def _is_yellow(self, hsv: np.ndarray, boundary: PixelBoundary) -> bool:
+        """Most samples 3-14 m ahead are yellow paint (the most saturated pixel within 3 px)."""
+        height, width = hsv.shape[:2]
+        yellow = total = 0
+        for u, v in boundary.points_xy:
+            ground = self.projection.project(u, v)
+            if ground is None or not 3 <= ground[1] <= 14:
+                continue
+            row, col = int(round(v)), int(round(u))
+            if not (0 <= row < height and 0 <= col < width):
+                continue
+            window = hsv[row, max(0, col - 3):col + 4]
+            hue, saturation, value = window[int(np.argmax(window[:, 1]))]
+            total += 1
+            yellow += (YELLOW_HUE[0] <= hue <= YELLOW_HUE[1]
+                       and saturation >= YELLOW_MIN_SATURATION and value >= YELLOW_MIN_VALUE)
+        return total >= 4 and yellow >= total / 2
 
     def crossing(self, grid_ms: int, observation: CameraObservation) -> Crossing | None:
         """Confirm at the third observation, after two matching one-second shifts."""
@@ -90,6 +131,19 @@ class ApproachVision:
         x, y = np.array(xy).T
         if np.ptp(y) < 1.5 or not .9 <= np.median(x) <= 3.25:
             return False
+        return self._curb_next_to(image, x, y)
+
+    def _curb_outside(self, image: np.ndarray, boundary: PixelBoundary) -> bool:
+        """Like _curb_beside, but for a right-side line at any lateral distance in range."""
+        xy = [(x, y) for x, y in self._ground(boundary) if 3.5 <= y <= 13 and .7 <= x <= 11]
+        if len(xy) < 7:
+            return False
+        x, y = np.array(xy).T
+        if np.ptp(y) < 1.5:
+            return False
+        return self._curb_next_to(image, x, y)
+
+    def _curb_next_to(self, image: np.ndarray, x: np.ndarray, y: np.ndarray) -> bool:
         slope, intercept = np.polyfit(y, x, 1)
         if abs(slope) > .22 or np.median(abs(x - slope*y - intercept)) > .12:
             return False
