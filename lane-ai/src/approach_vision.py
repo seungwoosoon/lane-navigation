@@ -13,10 +13,10 @@ from .contracts import CameraObservation, PixelBoundary
 from .lane_count import SideLine
 from .lane_tracking import Crossing
 
-# Yellow paint in OpenCV HSV (hue 0-179). Provisional thresholds, not measured on the team's cameras.
-YELLOW_HUE = (12, 38)
-YELLOW_MIN_SATURATION = 80
-YELLOW_MIN_VALUE = 80
+# Paint colour in OpenCV HSV (saturation 0-255). Provisional, not measured on the team's cameras.
+# Lane lines between same-direction lanes are white; any other paint is taken as the centre line.
+WHITE_MAX_SATURATION = 60   # white paint is bright and almost colourless
+PAINT_MIN_CONTRAST = 20     # paint is at least this much brighter (V) than the road beside it
 
 
 def _translation(before: list[float], after: list[float]):
@@ -69,22 +69,32 @@ class ApproachVision:
         return sorted(offset for offset, _ in self._fits(observation))
 
     def side_lines(self, image: np.ndarray, observation: CameraObservation, side: str) -> list[SideLine]:
-        """Lines on one side of the vehicle. Left lines mark the yellow centre line, right lines the road edge."""
+        """Lines on one side of the vehicle.
+
+        Left: a white line is a lane line, other paint is the centre line (the count stops there),
+        and a line with no paint under it is unclear (the count stops without a result).
+        Right: a line beside the curb is the road edge.
+        """
         if side not in ("left", "right"):
             raise ValueError("side must be left or right")
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV) if side == "left" else None
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         lines = []
         for offset, boundary in self._fits(observation, self.count_range_m):
+            colour, saturation, contrast = self.paint_colour(hsv, boundary)
             if side == "left" and offset < 0:
-                lines.append(SideLine(offset, bool(self._is_yellow(hsv, boundary))))
+                lines.append(SideLine(offset, colour == "coloured", colour == "unclear", saturation, contrast))
             elif side == "right" and offset > 0:
-                lines.append(SideLine(offset, bool(self._curb_outside(image, boundary))))
+                lines.append(SideLine(offset, bool(self._curb_outside(image, boundary)), False, saturation, contrast))
         return lines
 
-    def _is_yellow(self, hsv: np.ndarray, boundary: PixelBoundary) -> bool:
-        """Most samples 3-14 m ahead are yellow paint (the most saturated pixel within 3 px)."""
+    def paint_colour(self, hsv: np.ndarray, boundary: PixelBoundary) -> tuple[str, float | None, float | None]:
+        """'white', 'coloured' or 'unclear' (no paint found), with median saturation and brightness contrast.
+
+        Each point 3-14 m ahead takes the brightest pixel within 5 px (the paint) and compares it with
+        the median of the surrounding 41 px (the road). Most points must find paint.
+        """
         height, width = hsv.shape[:2]
-        yellow = total = 0
+        saturations, contrasts, total = [], [], 0
         for u, v in boundary.points_xy:
             ground = self.projection.project(u, v)
             if ground is None or not 3 <= ground[1] <= 14:
@@ -92,12 +102,18 @@ class ApproachVision:
             row, col = int(round(v)), int(round(u))
             if not (0 <= row < height and 0 <= col < width):
                 continue
-            window = hsv[row, max(0, col - 3):col + 4]
-            hue, saturation, value = window[int(np.argmax(window[:, 1]))]
             total += 1
-            yellow += (YELLOW_HUE[0] <= hue <= YELLOW_HUE[1]
-                       and saturation >= YELLOW_MIN_SATURATION and value >= YELLOW_MIN_VALUE)
-        return bool(total >= 4 and yellow >= total / 2)
+            near = hsv[row, max(0, col - 5):col + 6]
+            road = hsv[row, max(0, col - 20):col + 21]
+            paint = near[int(np.argmax(near[:, 2]))]
+            contrast = float(paint[2]) - float(np.median(road[:, 2]))
+            if contrast >= PAINT_MIN_CONTRAST:
+                saturations.append(float(paint[1]))
+                contrasts.append(contrast)
+        if total < 4 or len(saturations) < max(4, total / 2):
+            return "unclear", None, None
+        saturation, contrast = float(np.median(saturations)), float(np.median(contrasts))
+        return ("white" if saturation <= WHITE_MAX_SATURATION else "coloured"), saturation, contrast
 
     def crossing(self, grid_ms: int, observation: CameraObservation) -> Crossing | None:
         """Confirm at the third observation, after two matching one-second shifts."""

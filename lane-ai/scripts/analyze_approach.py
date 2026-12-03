@@ -105,7 +105,7 @@ def observations(args, cameras, grids, vision, left_vision=None):
                 edge = vision.road_edge(image, obs)
             if left_vision:
                 side = (left_vision if name == "left" else vision).side_lines(image, obs, name)
-                metrics[name]["side_lines"] = [[round(float(line.offset_m), 2), bool(line.anchor)] for line in side]
+                metrics[name]["side_lines"] = [_line_json(line, name) for line in side]
         results.append((grid, ready, metrics, crossing, edge))
         if index % 25 == 0:
             print(f"Processed {index}/{len(grids)} synchronized samples", flush=True)
@@ -128,6 +128,20 @@ def replay_gps(frames, gps, hdmap, targets):
     return {stamp: (row.map_lane_id, row.evidence) for stamp, row in zip(timeline, tracked)}
 
 
+LINE_LABELS = {"left": "centre", "right": "edge"}
+
+
+def _line_json(line, side):
+    """[offset m, lane | centre | edge | unclear, paint saturation, paint contrast]."""
+    label = LINE_LABELS[side] if line.anchor else "unclear" if line.unclear else "lane"
+    rounded = [None if value is None else round(float(value), 1) for value in (line.saturation, line.contrast)]
+    return [round(float(line.offset_m), 2), label, *rounded]
+
+
+def _line_from_json(entry):
+    return SideLine(entry[0], entry[1] in ("centre", "edge"), entry[1] == "unclear")
+
+
 def replay_count(frames, gps, hdmap, targets):
     """Count lines to the yellow centre line (left) and road edge (right) to confirm the lane."""
     stamps = sorted(gps)
@@ -139,8 +153,8 @@ def replay_count(frames, gps, hdmap, targets):
         point, _, order = fix if fix else (None, None, ())
         count = None
         if order:
-            left = [SideLine(x, anchor) for x, anchor in metrics.get("left", {}).get("side_lines", ())]
-            right = [SideLine(x, anchor) for x, anchor in metrics.get("right", {}).get("side_lines", ())]
+            left = [_line_from_json(entry) for entry in metrics.get("left", {}).get("side_lines", ())]
+            right = [_line_from_json(entry) for entry in metrics.get("right", {}).get("side_lines", ())]
             width = hdmap.lane_width(order, point)
             measured = own_lane_scale(left, right, width)
             if measured:

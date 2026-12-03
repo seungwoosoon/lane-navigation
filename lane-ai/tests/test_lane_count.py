@@ -45,6 +45,12 @@ class CountLaneTests(unittest.TestCase):
         self.assertIsNone(result.lane)
         self.assertIn("count_exceeds_map", result.evidence)
 
+    def test_unclear_line_stops_the_count_without_a_lane(self):
+        left = [SideLine(-1.6, unclear=True), SideLine(-4.8, anchor=True)]
+        result = count_lane(left, [], total_lanes=4, lane_width_m=W)
+        self.assertIsNone(result.lane)
+        self.assertIn("unclear_line", result.evidence)
+
     def test_no_anchor_means_no_lane(self):
         result = count_lane([SideLine(-1.6), SideLine(-4.8)], [SideLine(1.6)], total_lanes=4, lane_width_m=W)
         self.assertIsNone(result.lane)
@@ -135,6 +141,16 @@ class CentreLineColourTests(unittest.TestCase):
     def test_white_line_is_not(self):
         lines = self.vision.side_lines(self.painted((235, 235, 235)), self.observation(), "left")
         self.assertFalse(lines[0].anchor)
+        self.assertFalse(lines[0].unclear)
+
+    def test_faded_yellow_is_still_not_white(self):
+        lines = self.vision.side_lines(self.painted((120, 190, 210)), self.observation(), "left")
+        self.assertTrue(lines[0].anchor)
+
+    def test_line_without_visible_paint_is_unclear_not_centre(self):
+        # The detector's points fall on bare road: that must not read as "not white".
+        lines = self.vision.side_lines(np.full((720, 1280, 3), 90, np.uint8), self.observation(), "left")
+        self.assertEqual((False, True), (lines[0].anchor, lines[0].unclear))
 
 
 

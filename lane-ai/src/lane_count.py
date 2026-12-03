@@ -1,8 +1,10 @@
 """Confirm the current lane by counting lane lines out to the road's ends.
 
 Lines are counted from the vehicle outwards and the count stops at an *anchor*:
-the yellow centre line on the left, the road edge (curb) on the right. Lines past
-the centre line belong to the opposite direction and are never counted.
+the centre line on the left (the first line that is not white paint), the road edge
+(curb) on the right. Lines past the centre line belong to the opposite direction and
+are never counted. A line whose paint cannot be seen stops the count without a result,
+so road surface is never mistaken for the centre line.
 
     left:  car in lane k  ->  k - 1 white lines, then the yellow centre line
     right: car in lane k  ->  N - k white lines, then the road edge   (N = map lanes)
@@ -20,11 +22,15 @@ from dataclasses import dataclass
 class SideLine:
     """A detected lane line, metres right (+) or left (-) of the vehicle centre at 6 m ahead.
 
-    anchor means the yellow centre line for left lines and the road edge for right lines.
+    anchor means the centre line (not white) for left lines and the road edge for right lines.
+    unclear means the paint colour could not be read. saturation/contrast are for tuning only.
     """
 
     offset_m: float
     anchor: bool = False
+    unclear: bool = False
+    saturation: float | None = None
+    contrast: float | None = None
 
 
 @dataclass(frozen=True)
@@ -52,7 +58,7 @@ def own_lane_scale(left: list[SideLine], right: list[SideLine], lane_width_m: fl
 
 
 def scale_lines(lines: list[SideLine], scale: float) -> list[SideLine]:
-    return [SideLine(line.offset_m * scale, line.anchor) for line in lines]
+    return [SideLine(line.offset_m * scale, line.anchor, line.unclear) for line in lines]
 
 
 def merge_lines(lines: list[SideLine], min_gap_m: float = 0.9) -> list[SideLine]:
@@ -61,7 +67,7 @@ def merge_lines(lines: list[SideLine], min_gap_m: float = 0.9) -> list[SideLine]
     for line in sorted(lines, key=lambda item: abs(item.offset_m)):
         if merged and abs(abs(line.offset_m) - abs(merged[-1].offset_m)) < min_gap_m:
             last = merged[-1]
-            merged[-1] = SideLine(last.offset_m, last.anchor or line.anchor)
+            merged[-1] = SideLine(last.offset_m, last.anchor or line.anchor, last.unclear and line.unclear)
         else:
             merged.append(line)
     return merged
@@ -70,6 +76,8 @@ def merge_lines(lines: list[SideLine], min_gap_m: float = 0.9) -> list[SideLine]
 def _side(lines: list[SideLine], lane_width_m: float) -> tuple[int | None, str]:
     """Lanes from the vehicle to the anchor, counting the vehicle's own lane."""
     for index, line in enumerate(lines):
+        if line.unclear and not line.anchor:
+            return None, "unclear_line"
         if not line.anchor:
             continue
         counted = index + 1
